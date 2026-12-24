@@ -33,7 +33,7 @@ with DAG(
     start_date=datetime(2026, 1, 1),
     schedule="@hourly",
     catchup=False,
-    max_active_runs=1,                    # no overlapping runs on the same watermark
+    max_active_runs=1,                    # no two runs loading the same files
     default_args=default_args,
     tags=["dataops", "telemetry"],
 ) as dag:

@@ -2,8 +2,8 @@
 
 Idempotency comes from two things:
 1. Upserts on the contract's primary key: re-running a load never duplicates rows.
-2. Data, quarantine and watermark are written in ONE transaction: a failed run
-   leaves no partial state, so it can simply be retried.
+2. Data, quarantine and the list of processed files are written in ONE
+   transaction: a failed run leaves no partial state, so it can simply be retried.
 """
 
 from __future__ import annotations
@@ -11,9 +11,10 @@ from __future__ import annotations
 import sqlite3
 from collections.abc import Iterator
 from contextlib import contextmanager
-from datetime import datetime
 from pathlib import Path
 from typing import Any
+
+from .extract import SourceFile
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS device_metrics (
@@ -33,9 +34,13 @@ CREATE TABLE IF NOT EXISTS quarantine (
     reason      TEXT NOT NULL,
     quarantined_at TEXT NOT NULL
 );
-CREATE TABLE IF NOT EXISTS pipeline_state (
-    pipeline    TEXT PRIMARY KEY,
-    watermark   TEXT
+CREATE TABLE IF NOT EXISTS processed_files (
+    pipeline    TEXT NOT NULL,
+    file_name   TEXT NOT NULL,
+    checksum    TEXT NOT NULL,
+    run_id      TEXT NOT NULL,
+    processed_at TEXT NOT NULL,
+    PRIMARY KEY (pipeline, file_name)
 );
 CREATE TABLE IF NOT EXISTS pipeline_runs (
     run_id      TEXT PRIMARY KEY,
@@ -79,18 +84,22 @@ class Store:
             raise
 
     # --- state -----------------------------------------------------------
-    def get_watermark(self, pipeline: str) -> datetime | None:
-        row = self.conn.execute(
-            "SELECT watermark FROM pipeline_state WHERE pipeline = ?", (pipeline,)
-        ).fetchone()
-        return datetime.fromisoformat(row["watermark"]) if row and row["watermark"] else None
+    def get_processed(self, pipeline: str) -> dict[str, str]:
+        """Return the files already loaded, as file name -> checksum."""
+        rows = self.conn.execute(
+            "SELECT file_name, checksum FROM processed_files WHERE pipeline = ?", (pipeline,)
+        )
+        return {row["file_name"]: row["checksum"] for row in rows}
 
     @staticmethod
-    def set_watermark(conn: sqlite3.Connection, pipeline: str, value: datetime) -> None:
-        conn.execute(
-            "INSERT INTO pipeline_state (pipeline, watermark) VALUES (?, ?) "
-            "ON CONFLICT(pipeline) DO UPDATE SET watermark = excluded.watermark",
-            (pipeline, value.isoformat()),
+    def mark_processed(conn: sqlite3.Connection, pipeline: str, files: list[SourceFile],
+                       run_id: str, at: str) -> None:
+        conn.executemany(
+            "INSERT INTO processed_files (pipeline, file_name, checksum, run_id, processed_at) "
+            "VALUES (?, ?, ?, ?, ?) "
+            "ON CONFLICT(pipeline, file_name) DO UPDATE SET checksum = excluded.checksum, "
+            "run_id = excluded.run_id, processed_at = excluded.processed_at",
+            [(pipeline, f.name, f.checksum, run_id, at) for f in files],
         )
 
     # --- data ------------------------------------------------------------
@@ -113,6 +122,13 @@ class Store:
             ],
         )
         return len(rows)
+
+    @staticmethod
+    def clear_quarantine(conn: sqlite3.Connection, file_names: list[str]) -> None:
+        """Forget old rejections of files being read again, so they are not repeated."""
+        conn.executemany(
+            "DELETE FROM quarantine WHERE source_file = ?", [(name,) for name in file_names]
+        )
 
     @staticmethod
     def quarantine(conn: sqlite3.Connection, items: list[tuple[str, str, str]],

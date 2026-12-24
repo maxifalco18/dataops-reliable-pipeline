@@ -10,6 +10,9 @@ import sqlite3
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
+# Clock differences between devices and this host that are not worth an alert
+CLOCK_SKEW = timedelta(minutes=5)
+
 
 @dataclass
 class CheckResult:
@@ -40,7 +43,17 @@ def run_checks(conn: sqlite3.Connection, now: datetime, freshness_hours: float,
     results.append(CheckResult(
         "primary_key_unique", "error", dupes == 0, f"duplicated keys: {dupes}"))
 
-    newest = conn.execute("SELECT MAX(event_time) FROM device_metrics").fetchone()[0]
+    # Events dated in the future would make stale data look fresh, so they do not count.
+    limit = (now + CLOCK_SKEW).isoformat()
+    future = conn.execute(
+        "SELECT COUNT(*) FROM device_metrics WHERE event_time > ?", (limit,)
+    ).fetchone()[0]
+    results.append(CheckResult(
+        "no_future_events", "warn", future == 0, f"events dated in the future: {future}"))
+
+    newest = conn.execute(
+        "SELECT MAX(event_time) FROM device_metrics WHERE event_time <= ?", (limit,)
+    ).fetchone()[0]
     if newest is None:
         results.append(CheckResult("freshness", "error", False, "no data"))
     else:

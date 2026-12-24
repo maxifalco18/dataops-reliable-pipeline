@@ -1,5 +1,6 @@
 from datetime import datetime
 
+import pytest
 from conftest import ROOT, row
 
 from dataops_pipeline.contract import Contract
@@ -37,3 +38,16 @@ def test_negative_value_is_rejected():
 def test_wrong_type_is_rejected():
     _, reason = CONTRACT.validate(row(value="n/a"))
     assert "not a valid float" in reason
+
+
+@pytest.mark.parametrize("value", ["nan", "inf", "-inf"])
+def test_non_finite_number_is_rejected(value):
+    _, reason = CONTRACT.validate(row(value=value))
+    assert "not a valid float" in reason
+
+
+@pytest.mark.parametrize("ts", [
+    "2026-11-24T10:00:00", "2026-11-24T10:00:00Z", "2026-11-24T07:00:00-03:00"])
+def test_timestamps_are_normalized_to_utc(ts):
+    typed, _ = CONTRACT.validate(row(ts=ts))
+    assert typed["event_time"] == datetime(2026, 11, 24, 10, 0, 0)

@@ -53,24 +53,23 @@ def run(settings: Settings, notifier: Notifier | None = None,
     log.info("run started", extra={"ctx": {**ctx, "contract": f"{contract.name}@{contract.version}"}})
 
     try:
-        watermark = store.get_watermark(settings.pipeline_name)
-        valid, rejected = [], []
-        for raw in extract(settings.input_dir, watermark):
-            counts["read"] += 1
-            source = raw.pop("_source_file", None)
-            typed, reason = contract.validate(raw)
-            if typed is None:
-                rejected.append((source, json.dumps(raw), reason))
-            else:
-                valid.append(typed)
+        files, valid, rejected = [], [], []
+        for source in extract(settings.input_dir, store.get_processed(settings.pipeline_name)):
+            files.append(source)
+            for raw in source.rows:
+                counts["read"] += 1
+                typed, reason = contract.validate(raw)
+                if typed is None:
+                    rejected.append((source.name, json.dumps(raw), reason))
+                else:
+                    valid.append(typed)
 
-        # Data, quarantine and watermark move together or not at all.
+        # Data, quarantine and the list of processed files move together or not at all.
         with store.transaction() as conn:
             counts["loaded"] = store.upsert_metrics(conn, valid, run_id, now.isoformat())
+            store.clear_quarantine(conn, [f.name for f in files])
             counts["quarantined"] = store.quarantine(conn, rejected, run_id, now.isoformat())
-            if valid:
-                store.set_watermark(conn, settings.pipeline_name,
-                                    max(r["event_time"] for r in valid))
+            store.mark_processed(conn, settings.pipeline_name, files, run_id, now.isoformat())
 
         results = run_checks(store.conn, now, settings.freshness_hours,
                              counts["loaded"], counts["quarantined"])
