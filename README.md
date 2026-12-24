@@ -12,11 +12,11 @@ The domain is synthetic network telemetry (devices × metrics × time). The core
 
 ```mermaid
 flowchart LR
-    A[CSV drops] -->|newer than watermark| B[Extract]
+    A[CSV drops] -->|new or changed files| B[Extract]
     B --> C{Data contract}
     C -->|valid| D[(device_metrics<br/>upsert on PK)]
     C -->|invalid + reason| Q[(quarantine)]
-    D --> W[(pipeline_state<br/>watermark)]
+    D --> W[(processed_files<br/>name + checksum)]
     D --> DQ[Data quality checks]
     DQ --> R[(dq_results)]
     DQ -->|error| F[Fail run + alert]
@@ -35,9 +35,9 @@ flowchart LR
 | **Data contract** | [`contracts/device_metrics.json`](contracts/device_metrics.json) defines schema, types, allowed values, ranges and primary key. Versioned with the code. |
 | **Quarantine, not silent drops** | Records that break the contract go to a `quarantine` table with the exact reason, ready to review and replay. |
 | **Idempotency** | Upserts on the contract's primary key: re-running or backfilling never creates duplicates. |
-| **Atomic state** | Data, quarantine and watermark are committed in one transaction, so a failed run leaves no partial state and can simply be retried. |
-| **Incremental loads** | A per-pipeline watermark skips rows that were already processed. |
-| **Data quality gates** | Post-load checks (not empty, no nulls, unique keys, freshness, quarantine ratio). `error` checks fail the run; `warn` checks only alert. Results are stored in `dq_results` for trend dashboards. |
+| **Atomic state** | Data, quarantine and the list of processed files are committed in one transaction, so a failed run leaves no partial state and can simply be retried. |
+| **Incremental loads** | Files already processed are skipped by checksum. There is no event-time watermark on purpose: it would silently skip rows that arrive late. |
+| **Data quality gates** | Post-load checks (not empty, no nulls, unique keys, freshness, future dates, quarantine ratio). `error` checks fail the run; `warn` checks only alert. Results are stored in `dq_results` for trend dashboards. |
 | **Alerting** | Console by default; set `ALERT_WEBHOOK_URL` to post to a Slack / Teams-compatible webhook. |
 | **Observability** | JSON logs with `run_id` and row counts (ready for ELK / OpenSearch), plus a `pipeline_runs` audit table. |
 | **Resilience** | Exponential-backoff retries for transient I/O errors only; real bugs fail fast. |
@@ -85,8 +85,8 @@ sqlite3 data/warehouse.db "SELECT run_id, status, rows_read, rows_loaded, rows_q
 ├── contracts/            # Data contracts (schema + rules), versioned with the code
 ├── src/dataops_pipeline/
 │   ├── contract.py       # Contract loading and record validation
-│   ├── extract.py        # Incremental CSV extraction by watermark
-│   ├── store.py          # Warehouse access: upserts, quarantine, state, run log
+│   ├── extract.py        # Reads only new or changed CSV files
+│   ├── store.py          # Warehouse access: upserts, quarantine, processed files, run log
 │   ├── quality.py        # Post-load data quality checks
 │   ├── alerting.py       # Console / webhook notifiers
 │   ├── retry.py          # Exponential backoff for transient errors
@@ -94,13 +94,13 @@ sqlite3 data/warehouse.db "SELECT run_id, status, rows_read, rows_loaded, rows_q
 │   └── pipeline.py       # Orchestration + CLI
 ├── dags/                 # Airflow DAG
 ├── scripts/              # Synthetic data generator
-└── tests/                # Contract, pipeline (idempotency, watermark, DQ, alerts) and retry tests
+└── tests/                # Contract, pipeline (idempotency, late data, rollback, DQ, alerts) and retry tests
 ```
 
 ## Running the tests
 
 ```bash
-make test   # 15 tests, under a second
+make test   # runs in under a second
 make lint
 ```
 

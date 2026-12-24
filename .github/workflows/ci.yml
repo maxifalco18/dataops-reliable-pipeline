@@ -32,5 +32,5 @@ jobs:
         run: |
           python scripts/generate_sample_data.py --out /tmp/input
           dataops-pipeline --input-dir /tmp/input --db /tmp/warehouse.db
-          # Second run must be a no-op (idempotency + watermark)
+          # Second run must be a no-op (files already processed are skipped)
           dataops-pipeline --input-dir /tmp/input --db /tmp/warehouse.db

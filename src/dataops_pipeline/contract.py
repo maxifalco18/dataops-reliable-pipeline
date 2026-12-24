@@ -7,16 +7,35 @@ quarantine table with the reason, so they can be reviewed and replayed.
 from __future__ import annotations
 
 import json
+import math
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+
+def _to_float(value: Any) -> float:
+    number = float(value)
+    if not math.isfinite(number):  # float() accepts "nan" and "inf"
+        raise ValueError(f"not a finite number: {value!r}")
+    return number
+
+
+def _to_utc(value: str) -> datetime:
+    """Parse an ISO timestamp as naive UTC. Values without an offset are taken as UTC."""
+    if value.endswith("Z"):  # not accepted by fromisoformat before Python 3.11
+        value = value[:-1] + "+00:00"
+    parsed = datetime.fromisoformat(value)
+    if parsed.tzinfo is not None:
+        parsed = parsed.astimezone(timezone.utc).replace(tzinfo=None)
+    return parsed
+
+
 _CASTERS = {
     "string": str,
-    "float": float,
+    "float": _to_float,
     "int": int,
-    "timestamp": datetime.fromisoformat,
+    "timestamp": _to_utc,
 }
 
 
